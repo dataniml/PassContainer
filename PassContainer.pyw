@@ -7,6 +7,7 @@ import tempfile, base64, zlib
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
 from Crypto.Util.Padding import unpad
+from Crypto.Protocol.KDF import PBKDF2
 import secrets
 import hashlib
 import string
@@ -36,167 +37,225 @@ _, ICON_PATH = tempfile.mkstemp()
 with open(ICON_PATH, 'wb') as icon_file:
     icon_file.write(ICON)
 
-# Create a personal cipher for encrypting (can't touch this!)
+# Five dependent functions
+# These 5 functions work in conjunction, they are separated for readability
 def personalCipher(name, passwd, fakefile):
     # No extra code provided
     if not fakefile and len(personalCode.get()) < 3:
-        for i in range(2, len(name)):
-            if len(name) % i != 0:
-                name = name[::-1]
-        if len(passwd) % 2 == 0:
-            passwd = passwd[::-1]
-        move = 6
-        new_name = ""
-        for e in name:
-            new_ascii = ord(e) + move
-            new_char = chr(new_ascii)
-            new_name += new_char
-            move = 3 if move == 6 else 6
-        name = new_name
-        newString = ""
-        index1 = 0
-        index2 = 0
-        while index1 < len(name) or index2 < len(passwd):
-            if index1 < len(name):
-                newString += name[index1]
-                index1 += 1
-            if index2 < len(passwd):
-                newString += passwd[index2]
-                index2 += 1
-        if len(newString) > 16:
-            while len(newString) > 16:
-                newString = newString[:-1]
-        elif len(newString) < 16:
-            i = 0
-            while len(newString) < 16:
-                newString += newString[i]
-                i += 1
-        newString = newString[:0] + newString[0:7][::-1] + newString[7:]
-        mixed_string = ""
-        nextmove = 1
-        for y, c in enumerate(newString):
-            if y % 2 == 1:
-                new_char = chr(ord(c) + nextmove)
-                mixed_string += new_char
-                nextmove += 1
-            else:
-                mixed_string += c
-        return mixed_string
-
+        return personalCipherWeak(name, passwd)
     # Extra code provided
     elif not fakefile and len(personalCode.get()) >= 3:
-        pcode = personalCode.get()
-        num1 = ord(pcode[0])
-        num2 = ord(pcode[1])
-        num3 = ord(pcode[2])
-        big = max(num1, num2, num3)
-        small = min(num1, num2, num3)
-        outcome = big - small - 32
-        mixed_name = ""
-        for r, ch in enumerate(name):
-            if r % 2 == 0:
-                mixed_name += ch
-            else:
-                new_ascii = ord(ch) + outcome
-                mixed_name += chr(new_ascii)
-        # The outcome of magic number will be something between 1 and 65
-        magicNumber = round((((num3*num2)/3)*num1)/10000,0)
-        # The outcome of space number will be something between 32 and 320 (roughly)
-        spaceNumber = (num1+num2+num2)-(2*min(num1,num2,num3))
-        mixed = ""
-        i = 0
-        j = 0
-        # Option 1
-        if magicNumber >= 33:
-            finalNumber = str(round((spaceNumber+magicNumber)-(min(spaceNumber,magicNumber)/2),0))
-            passwd = passwd[::-1]
-            new_name = ""
-            for e in name:
-                new_ascii = ord(e) + 2
-                new_char = chr(new_ascii)
-                new_name += new_char
-            name = new_name
-            positionchar = str(spaceNumber)[-1]
-            while i < len(passwd) or j < len(name):
-                mixed += passwd[i:i + 3]
-                i += 3
-                if j < len(name):
-                    mixed += name[j]
-                    j += 1
-            mixed = mixed[:1] + pcode[1] + mixed[1:]
-        # Option 2
-        elif magicNumber < 33 and magicNumber >= 15:
-            finalNumber = str(round(num3*(spaceNumber/10),0))
-            name = name[::-1]
-            new_name = ""
-            for e in name:
-                new_ascii = ord(e) + 5
-                new_char = chr(new_ascii)
-                new_name += new_char
-            name = new_name
-            positionchar = str(spaceNumber)[-2]
-            while i < len(passwd) or j < len(name):
-                mixed += passwd[i:i + 2]
-                i += 2
-                if j < len(name):
-                    mixed += name[j]
-                    j += 1
-            mixed = mixed[:0] + pcode[1] + mixed[0:]
-        # Option 3
-        elif magicNumber < 15:
-            finalNumber = str(round(spaceNumber*(magicNumber*2),0))
-            name = name[::-1]
-            passwd = passwd[::-1]
-            new_name = ""
-            for e in name:
-                new_ascii = ord(e) + 6
-                new_char = chr(new_ascii)
-                new_name += new_char
-            name = new_name
-            positionchar = str(magicNumber)[-3]
-            third_option = True
-            while i < len(passwd) or j < len(name):
-                if third_option:
-                    mixed += passwd[i:i + 3]
-                    i += 3
-                    third_option = False
-                else:
-                    mixed += passwd[i:i + 2]
-                    i += 2
-                    third_option = True
-                if j < len(name):
-                    mixed += name[j]
-                    j += 1
-            mixed = mixed[:2] + pcode[0] + mixed[2:]
-        # This affects all options 1-3
-        t = finalNumber[0] + finalNumber[1]
-        t = int(t)
-        t += magicNumber
-        while t < 32:
-            t += 3
-        asciichar = chr(int(t))
-        numberchar = finalNumber[-3]
-        templist = list(mixed)
-        templist.insert(int(positionchar), asciichar)
-        templist.insert((int(positionchar)+2), numberchar)
-        newString = ''.join(templist)
-        if len(newString) > 16:
-            while len(newString) > 16:
-                newString = newString[:-1]
-        elif len(newString) < 16:
-            i = 0
-            while len(newString) < 16:
-                newString += newString[i]
-                i += 1
-        if spaceNumber < 120:
-            newString = newString[:0] + newString[0:7][::-1] + newString[7:]
-        return newString
-
+        return personalCipherStrong(name, passwd)
     # Make fake cipher
     else:
-        fake_cipher = list(secrets.choice(string.ascii_letters + string.digits + string.punctuation) for i in range(16))
-        newString = ''.join(fake_cipher)
-        return newString
+        return personalCipherFake()
+
+def personalCipherWeak(name, passwd):
+    # Transpose the username and/or password if the conditions are met
+    for i in range(2, len(name)):
+        if len(name) % i != 0:
+            name = name[::-1]
+    if len(passwd) % 2 == 0:
+        passwd = passwd[::-1]
+
+    # Change the name by changing the ASCII value of each character alternately by 6 and 3 units
+    move = 6
+    new_name = ""
+    for e in name:
+        new_ascii = ord(e) + move
+        new_char = chr(new_ascii)
+        new_name += new_char
+        move = 3 if move == 6 else 6
+    name = new_name
+
+    # Create a new string formed by concatenating the two given strings alternately
+    newString = ""
+    index1 = 0
+    index2 = 0
+    while index1 < len(name) or index2 < len(passwd):
+        if index1 < len(name):
+            newString += name[index1]
+            index1 += 1
+        if index2 < len(passwd):
+            newString += passwd[index2]
+            index2 += 1
+
+    # Ensure the created salt is 16 chars
+    return fixCipherLength(newString, True)
+
+def personalCipherStrong(name, passwd):
+
+    # Based on the given personal code, the operation of the function is divided into three possible branches
+    pcode = personalCode.get()
+    num1 = ord(pcode[0])
+    num2 = ord(pcode[1])
+    num3 = ord(pcode[2])
+    # The outcome of magic number will be something between 1 and 65
+    magicNumber = round((((num3 * num2) / 3) * num1) / 10000, 0)
+    # The outcome of space number will be something between 32 and 320 (roughly)
+    spaceNumber = (num1 + num2 + num2) - (2 * min(num1, num2, num3))
+    mixed = ""
+    i = 0
+    j = 0
+
+    # Branch 1
+    if magicNumber >= 33:
+        finalNumber = str(round((spaceNumber + magicNumber) - (min(spaceNumber, magicNumber) / 2), 0))
+        passwd = passwd[::-1]
+        new_name = ""
+        for e in name:
+            new_ascii = ord(e) + 2
+            new_char = chr(new_ascii)
+            new_name += new_char
+        name = new_name
+        positionchar = str(spaceNumber)[-1]
+        while i < len(passwd) or j < len(name):
+            mixed += passwd[i:i + 3]
+            i += 3
+            if j < len(name):
+                mixed += name[j]
+                j += 1
+        mixed = mixed[:1] + pcode[1] + mixed[1:]
+
+    # Branch 2
+    elif magicNumber < 33 and magicNumber >= 15:
+        finalNumber = str(round(num3 * (spaceNumber / 10), 0))
+        name = name[::-1]
+        new_name = ""
+        for e in name:
+            new_ascii = ord(e) + 5
+            new_char = chr(new_ascii)
+            new_name += new_char
+        name = new_name
+        positionchar = str(spaceNumber)[-2]
+        while i < len(passwd) or j < len(name):
+            mixed += passwd[i:i + 2]
+            i += 2
+            if j < len(name):
+                mixed += name[j]
+                j += 1
+        mixed = mixed[:0] + pcode[1] + mixed[0:]
+
+    # Branch 3
+    elif magicNumber < 15:
+        finalNumber = str(round(spaceNumber * (magicNumber * 2), 0))
+        name = name[::-1]
+        passwd = passwd[::-1]
+        new_name = ""
+        for e in name:
+            new_ascii = ord(e) + 6
+            new_char = chr(new_ascii)
+            new_name += new_char
+        name = new_name
+        positionchar = str(magicNumber)[-3]
+        third_option = True
+        while i < len(passwd) or j < len(name):
+            if third_option:
+                mixed += passwd[i:i + 3]
+                i += 3
+                third_option = False
+            else:
+                mixed += passwd[i:i + 2]
+                i += 2
+                third_option = True
+            if j < len(name):
+                mixed += name[j]
+                j += 1
+        mixed = mixed[:2] + pcode[0] + mixed[2:]
+
+    # This affects all branches 1-3
+    t = finalNumber[0] + finalNumber[1]
+    t = int(t)
+    t += magicNumber
+    while t < 32:
+        t += 3
+    asciichar = chr(int(t))
+    numberchar = finalNumber[-3]
+    templist = list(mixed)
+    templist.insert(int(positionchar), asciichar)
+    templist.insert((int(positionchar) + 2), numberchar)
+    newString = ''.join(templist)
+
+    finalMix = False
+    if spaceNumber < 120:
+        finalMix = True
+    # Ensure the created salt is 16 chars
+    return fixCipherLength(newString, finalMix)
+
+def fixCipherLength(newString, finalmix):
+    # Length of personal cipher is set to 16
+    if len(newString) > 16:
+        while len(newString) > 16:
+            newString = newString[:-1]
+    elif len(newString) < 16:
+        i = 0
+        while len(newString) < 16:
+            newString += newString[i]
+            i += 1
+    if finalmix:
+        newString = newString[:0] + newString[0:7][::-1] + newString[7:]
+    return newString
+
+def personalCipherFake():
+    fake_cipher = list(secrets.choice(string.ascii_letters + string.digits + string.punctuation) for i in range(16))
+    newString = ''.join(fake_cipher)
+    return newString
+
+# Generate the personalized salt for encryption using the username and the password
+def generateSalt(user, passwd):
+    # Use personal code in name mixing if it is available
+    if len(personalCode.get()) >= 3:
+        nameList = list(user)
+        code = personalCode.get()
+        codeList = list(code)
+        nameList[0] = codeList[0]
+        nameList[1] = codeList[1]
+        newName = ''.join(nameList)
+        user = newName
+
+    # Mix the username string (decrease the ascii value of all chars by 3 or 4)
+    new_user = ""
+    if ord(user[0]) > ord(passwd[0]):
+        returnValue = 3
+    else:
+        returnValue = 4
+    for e in user:
+        new_ascii = ord(e) - returnValue
+        new_char = chr(new_ascii)
+        new_user += new_char
+    user = new_user
+
+    # Mix the password string (move chars around back and forth)
+    new_passwd = ""
+    i = 0
+    while i < len(passwd):
+        if i + 2 < len(passwd):
+            new_passwd += passwd[i + 2]
+            new_passwd += passwd[i + 1]
+        new_passwd += passwd[i]
+        i += 3
+    passwd = new_passwd
+
+    # Combine the two strings
+    combo = ""
+    i = 0
+    while i < len(user) or i < len(passwd):
+        if i < len(user):
+            combo += user[i]
+        if i < len(passwd):
+            combo += passwd[i]
+        i += 1
+
+    # Decrease the ascii value of created string by 2
+    new_cipher = ""
+    for e in combo:
+        new_ascii = ord(e) - 2
+        new_char = chr(new_ascii)
+        new_cipher += new_char
+    combo = new_cipher
+
+    # Ensure the created salt is 16 chars
+    return fixCipherLength(combo, True)
 
 def fake_savefile():
     var = personalCipher("user", "temp", True)
@@ -225,7 +284,8 @@ def save_file():
     global user
     global temp
     var = personalCipher(user, temp, False)
-    key = var.encode()
+    salt = generateSalt(user, temp)
+    key = PBKDF2(var.encode(), salt, 32, count=10000)
     cipher = AES.new(key, AES.MODE_CBC)
     data = []
     site_vars = [
@@ -263,7 +323,8 @@ def load_file():
         global user
         global temp
         var = personalCipher(user, temp, False)
-        key = var.encode()
+        salt = generateSalt(user, temp)
+        key = PBKDF2(var.encode(), salt, 32, count=10000)
         clear_data()
         filepath = filedialog.askopenfilename()
         if filepath:
@@ -340,17 +401,24 @@ def copy_password(number):
 # Log in function
 def login():
     try:
+        root.withdraw()
         usernm = tkinter.simpledialog.askstring("", "Enter username:")
         passwd = tkinter.simpledialog.askstring("", "Enter password:", show='*')
+        root.deiconify()
         hashed_username = hashlib.sha512(usernm.encode()).hexdigest()
-        hashed_password = hashlib.sha512(passwd.encode()).hexdigest()
-        if hashed_username in password_container.keys() and password_container[hashed_username] == hashed_password:
-            global user
-            global temp
-            user = usernm
-            temp = passwd
-            userLabel.config(text=usernm)
-            enableMenuandWidgets()
+        if hashed_username in password_container:
+            stored_data = password_container[hashed_username]
+            stored_salt = bytes.fromhex(stored_data["salt"])
+            hashed_input = hashlib.sha512(passwd.encode() + stored_salt).hexdigest()
+            if stored_data["hash"] == hashed_input:
+                global user
+                global temp
+                user = usernm
+                temp = passwd
+                userLabel.config(text=usernm)
+                enableMenuandWidgets()
+            else:
+                messagebox.showinfo(title="Denied entry", message="Unknown username/password combination")
         else:
             messagebox.showinfo(title="Denied entry", message="Unknown username/password combination")
     except:
@@ -442,6 +510,7 @@ def changePass():
 # Add new user
 def addUser():
     try:
+        root.withdraw()
         usernm = ""
         while len(usernm) < 2 or len(usernm) > 10 or hashed_username in password_container:
             usernm = tkinter.simpledialog.askstring("", "Enter username:")
@@ -460,18 +529,22 @@ def addUser():
             global user
             global temp
             enableMenuandWidgets()
-            print("New user created")
-            hashed_username = hashlib.sha512(usernm.encode()).hexdigest()
-            hashed_password = hashlib.sha512(passwd.encode()).hexdigest()
-            password_container[hashed_username] = hashed_password
+            salt = secrets.token_bytes(16)
+            hashed_password = hashlib.sha512(passwd.encode() + salt).hexdigest()
+            password_container[hashed_username] = {
+                "hash": hashed_password,
+                "salt": salt.hex()
+            }
             user = usernm
             temp = passwd
             userLabel.config(text=usernm)
             save_userlist()
         else:
             messagebox.showinfo(title="Mismatched password", message="Passwords don't match")
-    except:
-        pass
+        root.deiconify()
+    except Exception as e:
+        root.deiconify()
+        print("Error:", e)
 
 # Enable menu and widgets
 def enableMenuandWidgets():
@@ -567,6 +640,7 @@ def delUser():
             disableMenuandWidgets()
             personalCode.delete(0, 'end')
             clear_data()
+            notes.edit_modified(False)
             temp = ""
             user = ""
 
@@ -681,15 +755,19 @@ def randomHash():
                 password = list(secrets.choice(string.ascii_letters + string.digits + string.punctuation) for i in range(userPasswordLength))
                 generated_password = ''.join(password)
                 hashed_username = hashlib.sha512(generated_username.encode()).hexdigest()
-                hashed_password = hashlib.sha512(generated_password.encode()).hexdigest()
-                password_container[hashed_username] = hashed_password
+                salt = secrets.token_bytes(16)
+                hashed_password = hashlib.sha512(generated_password.encode() + salt).hexdigest()
+                password_container[hashed_username] = {
+                    "hash": hashed_password,
+                    "salt": salt.hex()
+                }
                 # Uncomment the next line if you want to print generated usernames and passwords to console
                 #print(f"User {i+1} name: {generated_username} pass: {generated_password}")
             save_userlist()
         else:
             messagebox.showinfo(title="Invalid input", message="Choose number between 1-100.")
-    except:
-        pass
+    except Exception as e:
+        print("Error:", e)
 
 # Root window setup
 root = tk.Tk()
