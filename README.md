@@ -72,4 +72,4 @@ Run the application:
 python PassContainer.pyw
 ```
 
-# © Data Animal 2025
+**© Data Animal 2025**
