@@ -1,884 +1,1325 @@
-import tkinter as tk
-from tkinter import ttk
-from tkinter import filedialog
-from tkinter import messagebox
-import tkinter.simpledialog
-import tempfile, base64, zlib
-from Crypto.Cipher import AES
-from Crypto.Util.Padding import pad
-from Crypto.Util.Padding import unpad
-from Crypto.Protocol.KDF import PBKDF2
-import secrets
-import hashlib
-import string
-import os
+"""
+PassContainer v2.0
+Container-based password vault (coding exercise) with:
+- Argon2id key derivation + AES-256-GCM authenticated encryption
+- Fixed-bucket random padding (eliminates file-size side channel)
+- Batch fake/decoy container generator
+"""
+
+from __future__ import annotations
+
 import json
+import os
+import secrets
+import string
+import struct
+import time
+import tkinter as tk
+from dataclasses import dataclass
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+from typing import Any
 
-# Console output at startup
-print("PassContainer v. 1.0\n2025 © Data Animal")
+# Verify modern cryptography dependency with a GUI dialog (visible even in .pyw)
+try:
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+except ImportError:
+    _err_root = tk.Tk()
+    _err_root.withdraw()
+    messagebox.showerror(
+        "Missing Library",
+        "PassContainer v2.0 requires the cryptography library (v44.0.0+).\n\n"
+        "Install or upgrade using:\n"
+        "pip install --upgrade cryptography",
+    )
+    _err_root.destroy()
+    raise SystemExit(1)
 
-# Global variables
-password_container = {"Default": "Default"}
-user = "Default user"
-temp = ""
-showingPasses1 = True
-showingPasses2 = True
-showingPasses3 = True
-showingPasses4 = True
-showingPasses5 = True
-showingPasses6 = True
-showingPasses7 = True
-showingPasses8 = True
 
-# Transparent icon settings
-ICON = zlib.decompress(base64.b64decode('eJxjYGAEQgEBBiDJwZDBy'
-                                        'sAgxsDAoAHEQCEGBQaIOAg4sDIgACMUj4JRMApGwQgF/ykEAFXxQRc='))
-_, ICON_PATH = tempfile.mkstemp()
-with open(ICON_PATH, 'wb') as icon_file:
-    icon_file.write(ICON)
+# =============================================================================
+# Container format & cryptography
+# =============================================================================
 
-# Five dependent functions
-# These 5 functions work in conjunction, they are separated for readability
-def personalCipher(name, passwd, fakefile):
-    # No extra code provided
-    if not fakefile and len(personalCode.get()) < 3:
-        return personalCipherWeak(name, passwd)
-    # Extra code provided
-    elif not fakefile and len(personalCode.get()) >= 3:
-        return personalCipherStrong(name, passwd)
-    # Make fake cipher
-    else:
-        return personalCipherFake()
+APP_TITLE = "PassContainer v2.0"
+FILE_EXTENSION = ".pcv"
+FILE_TYPES = [("PassContainer Vault", "*.pcv"), ("All files", "*.*")]
 
-def personalCipherWeak(name, passwd):
-    # Transpose the username and/or password if the conditions are met
-    for i in range(2, len(name)):
-        if len(name) % i != 0:
-            name = name[::-1]
-    if len(passwd) % 2 == 0:
-        passwd = passwd[::-1]
+# Binary header (43 bytes, big-endian, no alignment padding):
+#   magic (4B) | version (1B) | iterations (4B) | lanes (2B) |
+#   memory_cost_KiB (4B) | salt (16B) | nonce (12B)
+HEADER_STRUCT = struct.Struct(">4sBIHI16s12s")
+MAGIC = b"PCV2"
+FORMAT_VERSION = 2
 
-    # Change the name by changing the ASCII value of each character alternately by 6 and 3 units
-    move = 6
-    new_name = ""
-    for e in name:
-        new_ascii = ord(e) + move
-        new_char = chr(new_ascii)
-        new_name += new_char
-        move = 3 if move == 6 else 6
-    name = new_name
+# RFC 9106 balanced parameters for interactive desktop use (~64 MiB RAM)
+DEFAULT_KDF_ITERATIONS = 3
+DEFAULT_KDF_LANES = 4
+DEFAULT_KDF_MEMORY_COST = 65536  # KiB (64 MiB)
 
-    # Create a new string formed by concatenating the two given strings alternately
-    newString = ""
-    index1 = 0
-    index2 = 0
-    while index1 < len(name) or index2 < len(passwd):
-        if index1 < len(name):
-            newString += name[index1]
-            index1 += 1
-        if index2 < len(passwd):
-            newString += passwd[index2]
-            index2 += 1
+# Safety bounds when reading untrusted files
+MAX_KDF_ITERATIONS = 20
+MAX_KDF_LANES = 16
+MIN_KDF_MEMORY_COST = 8192       # 8 MiB
+MAX_KDF_MEMORY_COST = 1048576    # 1 GiB
 
-    # Ensure the created salt is 16 chars
-    return fixCipherLength(newString, True)
+# Default padded plaintext bucket size (total file size = 43 + 8192 + 16 = 8251 B)
+DEFAULT_BLOCK_SIZE = 8192
+BLOCK_SIZE_OPTIONS = [8192, 16384, 32768, 65536]
 
-def personalCipherStrong(name, passwd):
+CLIPBOARD_CLEAR_SECONDS = 20
+DEFAULT_ROW_COUNT = 8
 
-    # Based on the given personal code, the operation of the function is divided into three possible branches
-    pcode = personalCode.get()
-    num1 = ord(pcode[0])
-    num2 = ord(pcode[1])
-    num3 = ord(pcode[2])
-    # The outcome of magic number will be something between 1 and 65
-    magicNumber = round((((num3 * num2) / 3) * num1) / 10000, 0)
-    # The outcome of space number will be something between 32 and 320 (roughly)
-    spaceNumber = (num1 + num2 + num2) - (2 * min(num1, num2, num3))
-    mixed = ""
-    i = 0
-    j = 0
 
-    # Branch 1
-    if magicNumber >= 33:
-        finalNumber = str(round((spaceNumber + magicNumber) - (min(spaceNumber, magicNumber) / 2), 0))
-        passwd = passwd[::-1]
-        new_name = ""
-        for e in name:
-            new_ascii = ord(e) + 2
-            new_char = chr(new_ascii)
-            new_name += new_char
-        name = new_name
-        positionchar = str(spaceNumber)[-1]
-        while i < len(passwd) or j < len(name):
-            mixed += passwd[i:i + 3]
-            i += 3
-            if j < len(name):
-                mixed += name[j]
-                j += 1
-        mixed = mixed[:1] + pcode[1] + mixed[1:]
+def derive_key(
+    password: str,
+    salt: bytes,
+    extra_code: str = "",
+    iterations: int = DEFAULT_KDF_ITERATIONS,
+    lanes: int = DEFAULT_KDF_LANES,
+    memory_cost: int = DEFAULT_KDF_MEMORY_COST,
+) -> bytes:
+    """Derive a 256-bit AES key using Argon2id."""
+    secret_bytes = extra_code.encode("utf-8") if extra_code else None
+    kdf = Argon2id(
+        salt=salt,
+        length=32,
+        iterations=iterations,
+        lanes=lanes,
+        memory_cost=memory_cost,
+        secret=secret_bytes,
+    )
+    return kdf.derive(password.encode("utf-8"))
 
-    # Branch 2
-    elif magicNumber < 33 and magicNumber >= 15:
-        finalNumber = str(round(num3 * (spaceNumber / 10), 0))
-        name = name[::-1]
-        new_name = ""
-        for e in name:
-            new_ascii = ord(e) + 5
-            new_char = chr(new_ascii)
-            new_name += new_char
-        name = new_name
-        positionchar = str(spaceNumber)[-2]
-        while i < len(passwd) or j < len(name):
-            mixed += passwd[i:i + 2]
-            i += 2
-            if j < len(name):
-                mixed += name[j]
-                j += 1
-        mixed = mixed[:0] + pcode[1] + mixed[0:]
 
-    # Branch 3
-    elif magicNumber < 15:
-        finalNumber = str(round(spaceNumber * (magicNumber * 2), 0))
-        name = name[::-1]
-        passwd = passwd[::-1]
-        new_name = ""
-        for e in name:
-            new_ascii = ord(e) + 6
-            new_char = chr(new_ascii)
-            new_name += new_char
-        name = new_name
-        positionchar = str(magicNumber)[-3]
-        third_option = True
-        while i < len(passwd) or j < len(name):
-            if third_option:
-                mixed += passwd[i:i + 3]
-                i += 3
-                third_option = False
-            else:
-                mixed += passwd[i:i + 2]
-                i += 2
-                third_option = True
-            if j < len(name):
-                mixed += name[j]
-                j += 1
-        mixed = mixed[:2] + pcode[0] + mixed[2:]
+def pad_payload(data: bytes, block_size: int = DEFAULT_BLOCK_SIZE) -> bytes:
+    """Prefix payload with 4-byte length and pad with CSPRNG bytes to block boundary."""
+    needed = 4 + len(data)
+    target_size = max(block_size, ((needed + block_size - 1) // block_size) * block_size)
+    pad_len = target_size - needed
+    return struct.pack(">I", len(data)) + data + secrets.token_bytes(pad_len)
 
-    # This affects all branches 1-3
-    t = finalNumber[0] + finalNumber[1]
-    t = int(t)
-    t += magicNumber
-    while t < 32:
-        t += 3
-    asciichar = chr(int(t))
-    numberchar = finalNumber[-3]
-    templist = list(mixed)
-    templist.insert(int(positionchar), asciichar)
-    templist.insert((int(positionchar) + 2), numberchar)
-    newString = ''.join(templist)
 
-    finalMix = False
-    if spaceNumber < 120:
-        finalMix = True
-    # Ensure the created salt is 16 chars
-    return fixCipherLength(newString, finalMix)
+def unpad_payload(padded: bytes) -> bytes:
+    """Extract original JSON bytes from a length-prefixed padded payload."""
+    if len(padded) < 4:
+        raise ValueError("Payload is too short.")
+    (data_len,) = struct.unpack(">I", padded[:4])
+    if 4 + data_len > len(padded):
+        raise ValueError("Payload length field is invalid.")
+    return padded[4 : 4 + data_len]
 
-def fixCipherLength(newString, finalmix):
-    # Length of personal cipher is set to 16
-    if len(newString) > 16:
-        while len(newString) > 16:
-            newString = newString[:-1]
-    elif len(newString) < 16:
-        i = 0
-        while len(newString) < 16:
-            newString += newString[i]
-            i += 1
-    if finalmix:
-        newString = newString[:0] + newString[0:7][::-1] + newString[7:]
-    return newString
 
-def personalCipherFake():
-    fake_cipher = list(secrets.choice(string.ascii_letters + string.digits + string.punctuation) for i in range(16))
-    newString = ''.join(fake_cipher)
-    return newString
+def pack_container(
+    entries: list[dict[str, str]],
+    notes: str,
+    password: str,
+    extra_code: str = "",
+    block_size: int = DEFAULT_BLOCK_SIZE,
+) -> bytes:
+    """Serialize, pad, and encrypt a real vault container."""
+    raw_json = json.dumps(
+        {"entries": entries, "notes": notes},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    padded = pad_payload(raw_json, block_size=block_size)
 
-# Generate the personalized salt for encryption using the username and the password
-def generateSalt(user, passwd):
-    # Use personal code in name mixing if it is available
-    if len(personalCode.get()) >= 3:
-        nameList = list(user)
-        code = personalCode.get()
-        codeList = list(code)
-        nameList[0] = codeList[0]
-        nameList[1] = codeList[1]
-        newName = ''.join(nameList)
-        user = newName
+    salt = secrets.token_bytes(16)
+    nonce = secrets.token_bytes(12)
+    header = HEADER_STRUCT.pack(
+        MAGIC,
+        FORMAT_VERSION,
+        DEFAULT_KDF_ITERATIONS,
+        DEFAULT_KDF_LANES,
+        DEFAULT_KDF_MEMORY_COST,
+        salt,
+        nonce,
+    )
 
-    # Mix the username string (decrease the ascii value of all chars by 3 or 4)
-    new_user = ""
-    if ord(user[0]) > ord(passwd[0]):
-        returnValue = 3
-    else:
-        returnValue = 4
-    for e in user:
-        new_ascii = ord(e) - returnValue
-        new_char = chr(new_ascii)
-        new_user += new_char
-    user = new_user
+    key = derive_key(
+        password=password,
+        salt=salt,
+        extra_code=extra_code,
+        iterations=DEFAULT_KDF_ITERATIONS,
+        lanes=DEFAULT_KDF_LANES,
+        memory_cost=DEFAULT_KDF_MEMORY_COST,
+    )
+    ciphertext = AESGCM(key).encrypt(nonce, padded, header)
+    return header + ciphertext
 
-    # Mix the password string (move chars around back and forth)
-    new_passwd = ""
-    i = 0
-    while i < len(passwd):
-        if i + 2 < len(passwd):
-            new_passwd += passwd[i + 2]
-            new_passwd += passwd[i + 1]
-        new_passwd += passwd[i]
-        i += 3
-    passwd = new_passwd
 
-    # Combine the two strings
-    combo = ""
-    i = 0
-    while i < len(user) or i < len(passwd):
-        if i < len(user):
-            combo += user[i]
-        if i < len(passwd):
-            combo += passwd[i]
-        i += 1
+def unpack_container(
+    blob: bytes,
+    password: str,
+    extra_code: str = "",
+) -> tuple[list[dict[str, str]], str, int]:
+    """Validate header, derive key, authenticate, and decrypt a vault container."""
+    min_size = HEADER_STRUCT.size + 4 + 16  # header + length prefix + GCM tag
+    if len(blob) < min_size:
+        raise ValueError("The file is not a valid PassContainer vault.")
 
-    # Decrease the ascii value of created string by 2
-    new_cipher = ""
-    for e in combo:
-        new_ascii = ord(e) - 2
-        new_char = chr(new_ascii)
-        new_cipher += new_char
-    combo = new_cipher
+    header = blob[: HEADER_STRUCT.size]
+    ciphertext = blob[HEADER_STRUCT.size :]
 
-    # Ensure the created salt is 16 chars
-    return fixCipherLength(combo, True)
+    magic, version, iterations, lanes, memory_cost, salt, nonce = HEADER_STRUCT.unpack(
+        header
+    )
+    if magic != MAGIC or version != FORMAT_VERSION:
+        raise ValueError("Unknown file format or version.")
 
-def fake_savefile():
-    var = personalCipher("user", "temp", True)
-    key = var.encode()
-    cipher = AES.new(key, AES.MODE_CBC)
-    data = []
-    for i in range(24):
-        inputLength = secrets.choice(range(5, 21))
-        generatedInput = ''.join(secrets.choice(string.ascii_letters + string.digits + string.punctuation) for i in range(inputLength))
-        data.append(generatedInput)
-    notesLength = secrets.choice(range(0, 20))
-    generatedNotes = ''.join(secrets.choice(string.ascii_letters + string.digits) for i in range(notesLength))
-    data.append(generatedNotes)
-    savefile = "\n".join(data)
-    savefile = savefile.encode()
-    cryptedfile = cipher.encrypt(pad(savefile,AES.block_size))
-    file = filedialog.asksaveasfile(mode='wb')
-    if file != None:
-        file.write(cipher.iv)
-        file.write(cryptedfile)
-        file.close()
+    if not (
+        1 <= iterations <= MAX_KDF_ITERATIONS
+        and 1 <= lanes <= MAX_KDF_LANES
+        and MIN_KDF_MEMORY_COST <= memory_cost <= MAX_KDF_MEMORY_COST
+    ):
+        raise ValueError("Container KDF parameters are outside the allowed bounds.")
 
-# Save encrypted file using the personalized cipher
-def save_file():
-    notes.edit_modified(False)
-    global user
-    global temp
-    var = personalCipher(user, temp, False)
-    salt = generateSalt(user, temp)
-    key = PBKDF2(var.encode(), salt, 32, count=10000)
-    cipher = AES.new(key, AES.MODE_CBC)
-    data = []
-    site_vars = [
-        currentSite1, currentSite2, currentSite3,
-        currentSite4, currentSite5, currentSite6,
-        currentSite7, currentSite8
-    ]
-    user_vars = [
-        currentUser1, currentUser2, currentUser3,
-        currentUser4, currentUser5, currentUser6,
-        currentUser7, currentUser8
-    ]
-    pass_vars = [
-        currentPass1, currentPass2, currentPass3,
-        currentPass4, currentPass5, currentPass6,
-        currentPass7, currentPass8
-    ]
-    for site, user, password in zip(site_vars, user_vars, pass_vars):
-        data.append(site.get())
-        data.append(user.get())
-        data.append(password.get())
-    data.append(notes.get(1.0, 'end'))
-    savefile = "\n".join(data)
-    savefile = savefile.encode()
-    cryptedfile = cipher.encrypt(pad(savefile,AES.block_size))
-    file = filedialog.asksaveasfile(mode='wb')
-    if file != None:
-        file.write(cipher.iv)
-        file.write(cryptedfile)
-        file.close()
+    key = derive_key(
+        password=password,
+        salt=salt,
+        extra_code=extra_code,
+        iterations=iterations,
+        lanes=lanes,
+        memory_cost=memory_cost,
+    )
 
-# Load an encrypted file using the personalized cipher
-def load_file():
     try:
-        global user
-        global temp
-        var = personalCipher(user, temp, False)
-        salt = generateSalt(user, temp)
-        key = PBKDF2(var.encode(), salt, 32, count=10000)
-        clear_data()
-        filepath = filedialog.askopenfilename()
-        if filepath:
-            with open(filepath, 'rb') as f:
-                iv = f.read(len(var))
-                ciphertext = f.read()
-        cipher = AES.new(key, AES.MODE_CBC, iv)
-        decryptedfile = unpad(cipher.decrypt(ciphertext),AES.block_size)
-        decryptedfile = decryptedfile.decode()
-        data = decryptedfile.splitlines()
-        currentSite1.insert(0, data[0])
-        currentUser1.insert(0, data[1])
-        currentPass1.insert(0, data[2])
-        currentSite2.insert(0, data[3])
-        currentUser2.insert(0, data[4])
-        currentPass2.insert(0, data[5])
-        currentSite3.insert(0, data[6])
-        currentUser3.insert(0, data[7])
-        currentPass3.insert(0, data[8])
-        currentSite4.insert(0, data[9])
-        currentUser4.insert(0, data[10])
-        currentPass4.insert(0, data[11])
-        currentSite5.insert(0, data[12])
-        currentUser5.insert(0, data[13])
-        currentPass5.insert(0, data[14])
-        currentSite6.insert(0, data[15])
-        currentUser6.insert(0, data[16])
-        currentPass6.insert(0, data[17])
-        currentSite7.insert(0, data[18])
-        currentUser7.insert(0, data[19])
-        currentPass7.insert(0, data[20])
-        currentSite8.insert(0, data[21])
-        currentUser8.insert(0, data[22])
-        currentPass8.insert(0, data[23])
-        notes.insert('end', data[24])
-        notes.edit_modified(False)
-    except:
-        messagebox.showinfo(title="Denied entry", message="No access")
+        padded = AESGCM(key).decrypt(nonce, ciphertext, header)
+    except InvalidTag as exc:
+        raise PermissionError(
+            "Wrong master password / extra code, or the file is corrupted."
+        ) from exc
 
-# Load userlist
-def load_userlist():
-    if not os.path.exists("datapack.json"):
-        save_userlist()
-    with open("datapack.json", "r") as f:
-        loaded_data = json.load(f)
-        password_container.update(loaded_data)
+    raw_json = unpad_payload(padded)
+    data: dict[str, Any] = json.loads(raw_json.decode("utf-8"))
 
-# Save userlist
-def save_userlist():
-    json_string = json.dumps(password_container)
-    with open("datapack.json", "w") as f:
-        f.write(json_string)
+    raw_entries = data.get("entries", [])
+    entries: list[dict[str, str]] = []
+    if isinstance(raw_entries, list):
+        for item in raw_entries:
+            if isinstance(item, dict):
+                entries.append(
+                    {
+                        "site": str(item.get("site", "")),
+                        "username": str(item.get("username", "")),
+                        "password": str(item.get("password", "")),
+                    }
+                )
 
-# Copy username to clipboard
-def copy_user(number):
-    username_entries = [
-        currentUser1, currentUser2, currentUser3, currentUser4,
-        currentUser5, currentUser6, currentUser7, currentUser8
+    notes = str(data.get("notes", ""))
+    return entries, notes, len(padded)
+
+
+# =============================================================================
+# Decoy / fake container generation
+# =============================================================================
+
+_FAKE_SITES = [
+    "mail.example.net",
+    "cloud.storage.io",
+    "git.workplace.org",
+    "bank.nordic.example",
+    "forum.tech.fi",
+    "shop.hardware.eu",
+    "vpn.gateway.net",
+    "notes.personal.org",
+    "server-01.internal",
+    "media.stream.example",
+    "backup.nas.local",
+    "portal.service.fi",
+]
+
+_FAKE_USER_PREFIXES = [
+    "admin",
+    "user",
+    "dev",
+    "ops",
+    "mail",
+    "m.korhonen",
+    "j.virtanen",
+    "k.nieminen",
+    "account",
+    "backup",
+]
+
+
+def _random_string(length: int, alphabet: str) -> str:
+    return "".join(secrets.choice(alphabet) for _ in range(length))
+
+
+def build_fake_container(block_size: int = DEFAULT_BLOCK_SIZE) -> bytes:
+    """
+    Create a fake container that is byte-for-byte indistinguishable in format,
+    header structure, entropy, and total file size from a real container.
+
+    Uses a uniformly random 256-bit key directly instead of running Argon2id on
+    a throwaway password: computationally indistinguishable from a KDF-derived
+    key while allowing hundreds of decoys to be generated almost instantly.
+    """
+    pw_alphabet = string.ascii_letters + string.digits + "!@#$%^&*()-_=+?"
+    entry_count = secrets.randbelow(8) + 3  # 3..10 plausible rows
+    fake_entries: list[dict[str, str]] = []
+    for _ in range(entry_count):
+        site = secrets.choice(_FAKE_SITES)
+        user = f"{secrets.choice(_FAKE_USER_PREFIXES)}{secrets.randbelow(999)}"
+        passwd = _random_string(secrets.randbelow(13) + 12, pw_alphabet)
+        fake_entries.append({"site": site, "username": user, "password": passwd})
+
+    note_lines = [
+        _random_string(secrets.randbelow(40) + 10, string.ascii_letters + string.digits + " ")
+        for _ in range(secrets.randbelow(5))
     ]
-    copiedText = username_entries[number - 1].get()
-    root.clipboard_clear()
-    root.clipboard_append(copiedText)
+    fake_notes = "\n".join(note_lines)
 
-# Copy password to clipboard
-def copy_password(number):
-    password_entries = [
-        currentPass1, currentPass2, currentPass3, currentPass4,
-        currentPass5, currentPass6, currentPass7, currentPass8
-    ]
-    copiedText = password_entries[number - 1].get()
-    root.clipboard_clear()
-    root.clipboard_append(copiedText)
+    raw_json = json.dumps(
+        {"entries": fake_entries, "notes": fake_notes},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
 
-# Log in function
-def login():
+    # Ensure fake payload never overflows the chosen target block size
+    max_json_len = block_size - 4
+    if len(raw_json) > max_json_len:
+        raw_json = json.dumps(
+            {"entries": fake_entries[:3], "notes": ""},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+    padded = pad_payload(raw_json, block_size=block_size)
+
+    salt = secrets.token_bytes(16)
+    nonce = secrets.token_bytes(12)
+    header = HEADER_STRUCT.pack(
+        MAGIC,
+        FORMAT_VERSION,
+        DEFAULT_KDF_ITERATIONS,
+        DEFAULT_KDF_LANES,
+        DEFAULT_KDF_MEMORY_COST,
+        salt,
+        nonce,
+    )
+
+    throwaway_key = secrets.token_bytes(32)
+    ciphertext = AESGCM(throwaway_key).encrypt(nonce, padded, header)
+    return header + ciphertext
+
+
+def atomic_write_bytes(target_path: Path, data: bytes) -> None:
+    """Write file atomically via temporary sibling file to prevent corruption."""
+    tmp_path = target_path.with_name(
+        f".{target_path.name}.{secrets.token_hex(6)}.tmp"
+    )
     try:
-        root.withdraw()
-        usernm = tkinter.simpledialog.askstring("", "Enter username:")
-        passwd = tkinter.simpledialog.askstring("", "Enter password:", show='*')
-        root.deiconify()
-        hashed_username = hashlib.sha512(usernm.encode()).hexdigest()
-        if hashed_username in password_container:
-            stored_data = password_container[hashed_username]
-            stored_salt = bytes.fromhex(stored_data["salt"])
-            hashed_input = hashlib.sha512(passwd.encode() + stored_salt).hexdigest()
-            if stored_data["hash"] == hashed_input:
-                global user
-                global temp
-                user = usernm
-                temp = passwd
-                userLabel.config(text=usernm)
-                enableMenuandWidgets()
-            else:
-                messagebox.showinfo(title="Denied entry", message="Unknown username/password combination")
-        else:
-            messagebox.showinfo(title="Denied entry", message="Unknown username/password combination")
-    except:
-        pass
+        with open(tmp_path, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target_path)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
-# Log out function
-def logout():
-    if messagebox.askyesno(title="Log out?", message="Really log out?"):
-        global user
-        global temp
-        user = ""
-        temp = ""
-        userLabel.config(text="Default user")
-        clear_data()
-        disableMenuandWidgets()
-        personalCode.delete(0, 'end')
-        notes.edit_modified(False)
 
-# Clear all data from entries and notebook
-def clear_data():
-    notes.delete(1.0, 'end')
-    for i in range(1, 9):
-        globals()[f"currentSite{i}"].delete(0, 'end')
-        globals()[f"currentPass{i}"].delete(0, 'end')
-        globals()[f"currentUser{i}"].delete(0, 'end')
-        globals()[f"showingPasses{i}"] = True
-        globals()[f"currentPass{i}"].config(show='*')
-        globals()[f"showBtn{i}"].config(text="Show")
+# =============================================================================
+# Modal dialogs
+# =============================================================================
 
-# Change username (WARNING: your previously encryoted files won't open anymore!)
-def changeName():
-    try:
-        global user
-        passwd = tkinter.simpledialog.askstring("", "Enter password:", show='*')
-        hashed_username = hashlib.sha512(user.encode()).hexdigest()
-        hashed_password = hashlib.sha512(passwd.encode()).hexdigest()
-        if hashed_username in password_container.keys() and password_container[hashed_username] == hashed_password:
-            usernm = ""
-            while len(usernm) < 2 or len(usernm) > 10 or hashed_username in password_container:
-                usernm = tkinter.simpledialog.askstring("", "Enter username:")
-                hashed_username = hashlib.sha512(usernm.encode()).hexdigest()
-                if len(usernm) < 2 or len(usernm) > 10:
-                    messagebox.showinfo(title="Invalid username", message="Username must be between 2 and 10 characters")
-                elif hashed_username in password_container:
-                    messagebox.showinfo(title="Invalid username", message="This username is already taken")
-            hashed_username = hashlib.sha512(user.encode()).hexdigest()
-            del password_container[hashed_username]
-            hashed_username = hashlib.sha512(usernm.encode()).hexdigest()
-            hashed_password = hashlib.sha512(passwd.encode()).hexdigest()
-            password_container[hashed_username] = hashed_password
-            save_userlist()
-            user = usernm
-            userLabel.config(text=usernm)
-            messagebox.showinfo(title="Username changed", message="Username was changed")
-        else:
-            messagebox.showinfo(title="Invalid password", message="Invalid password")
-    except:
-        pass
+class CredentialsDialog(tk.Toplevel):
+    """Modal dialog for master password (+ optional extra code)."""
 
-# Change password (WARNING: your previously encryoted files won't open anymore!)
-def changePass():
-    try:
-        global user
-        global temp
-        passwd = tkinter.simpledialog.askstring("", "Enter the current password:", show='*')
-        hashed_username = hashlib.sha512(user.encode()).hexdigest()
-        hashed_password = hashlib.sha512(passwd.encode()).hexdigest()
-        if hashed_username in password_container.keys() and password_container[hashed_username] == hashed_password:
-            passwd = ""
-            while len(passwd) < 8 or len(passwd) > 28:
-                passwd = tkinter.simpledialog.askstring("", "Enter new password:", show='*')
-                if len(passwd) < 8 or len(passwd) > 28:
-                    messagebox.showinfo(title="Invalid password", message="Password must be between 8 and 28 characters")
-            passwd_retry = tkinter.simpledialog.askstring("", "Enter the password again:", show='*')
-            if passwd == passwd_retry:
-                hashed_username = hashlib.sha512(user.encode()).hexdigest()
-                del password_container[hashed_username]
-                hashed_username = hashlib.sha512(user.encode()).hexdigest()
-                hashed_password = hashlib.sha512(passwd.encode()).hexdigest()
-                password_container[hashed_username] = hashed_password
-                temp = passwd
-                save_userlist()
-                messagebox.showinfo(title="Password changed", message="Password was changed")
-        else:
-            messagebox.showinfo(title="Invalid password", message="Invalid password")
-    except:
-        pass
+    def __init__(
+        self,
+        parent: tk.Misc,
+        title: str,
+        prompt: str,
+        confirm: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self.title(title)
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
 
-# Add new user
-def addUser():
-    try:
-        root.withdraw()
-        usernm = ""
-        while len(usernm) < 2 or len(usernm) > 10 or hashed_username in password_container:
-            usernm = tkinter.simpledialog.askstring("", "Enter username:")
-            hashed_username = hashlib.sha512(usernm.encode()).hexdigest()
-            if len(usernm) < 2 or len(usernm) > 10:
-                messagebox.showinfo(title="Invalid username", message="Username must be between 2 and 10 characters")
-            elif hashed_username in password_container:
-                messagebox.showinfo(title="Invalid username", message="This username is already taken")
-        passwd = ""
-        while len(passwd) < 8 or len(passwd) > 28:
-            passwd = tkinter.simpledialog.askstring("", "Enter password:", show='*')
-            if len(passwd) < 8 or len(passwd) > 28:
-                messagebox.showinfo(title="Invalid password", message="Password must be between 8 and 28 characters")
-        passwd_retry = tkinter.simpledialog.askstring("", "Enter the password again:", show='*')
-        if passwd == passwd_retry:
-            global user
-            global temp
-            enableMenuandWidgets()
-            salt = secrets.token_bytes(16)
-            hashed_password = hashlib.sha512(passwd.encode() + salt).hexdigest()
-            password_container[hashed_username] = {
-                "hash": hashed_password,
-                "salt": salt.hex()
-            }
-            user = usernm
-            temp = passwd
-            userLabel.config(text=usernm)
-            save_userlist()
-        else:
-            messagebox.showinfo(title="Mismatched password", message="Passwords don't match")
-        root.deiconify()
-    except Exception as e:
-        root.deiconify()
-        print("Error:", e)
+        self.result: tuple[str, str] | None = None
+        self._confirm = confirm
+        self._show_var = tk.BooleanVar(value=False)
 
-# Enable menu and widgets
-def enableMenuandWidgets():
-    filemenu.entryconfig("Save", state="normal")
-    filemenu.entryconfig("Open", state="normal")
-    accountmenu.entryconfig("Log in", state="disabled")
-    accountmenu.entryconfig("Add user", state="disabled")
-    for entry in ("Log out", "Change username", "Change password", "Delete user"):
-        accountmenu.entryconfig(entry, state="normal")
-    notebook.tab(0, state="normal")
-    notebook.tab(1, state="normal")
-    currentUser1.place(x=170, y=70)
-    currentUser2.place(x=170, y=100)
-    currentUser3.place(x=170, y=130)
-    currentUser4.place(x=170, y=160)
-    currentUser5.place(x=170, y=190)
-    currentUser6.place(x=170, y=220)
-    currentUser7.place(x=170, y=250)
-    currentUser8.place(x=170, y=280)
-    currentPass1.place(x=385, y=70)
-    currentPass2.place(x=385, y=100)
-    currentPass3.place(x=385, y=130)
-    currentPass4.place(x=385, y=160)
-    currentPass5.place(x=385, y=190)
-    currentPass6.place(x=385, y=220)
-    currentPass7.place(x=385, y=250)
-    currentPass8.place(x=385, y=280)
-    copyBtn1.place(x=330, y=65)
-    showBtn1.place(x=600, y=65)
-    copyBtn2.place(x=330, y=95)
-    showBtn2.place(x=600, y=95)
-    copyBtn3.place(x=330, y=125)
-    showBtn3.place(x=600, y=125)
-    copyBtn4.place(x=330, y=155)
-    showBtn4.place(x=600, y=155)
-    copyBtn5.place(x=330, y=185)
-    showBtn5.place(x=600, y=185)
-    copyBtn6.place(x=330, y=215)
-    showBtn6.place(x=600, y=215)
-    copyBtn7.place(x=330, y=245)
-    showBtn7.place(x=600, y=245)
-    copyBtn8.place(x=330, y=275)
-    showBtn8.place(x=600, y=275)
-    copyBtn9.place(x=545, y=65)
-    copyBtn10.place(x=545, y=95)
-    copyBtn11.place(x=545, y=125)
-    copyBtn12.place(x=545, y=155)
-    copyBtn13.place(x=545, y=185)
-    copyBtn14.place(x=545, y=215)
-    copyBtn15.place(x=545, y=245)
-    copyBtn16.place(x=545, y=275)
-    personalCode.place(x=600, y=30)
-    notebook.select(0)
+        frame = ttk.Frame(self, padding=14)
+        frame.pack(fill="both", expand=True)
 
-# Disable menu and widgets
-def disableMenuandWidgets():
-    filemenu.entryconfig("Save", state="disabled")
-    filemenu.entryconfig("Open", state="disabled")
-    accountmenu.entryconfig("Log in", state="normal")
-    accountmenu.entryconfig("Add user", state="normal")
-    for entry in ("Log out", "Change username", "Change password", "Delete user"):
-        accountmenu.entryconfig(entry, state="disabled")
-    notebook.tab(0, state="disabled")
-    notebook.tab(1, state="disabled")
-    widgets_to_hide = [
-        currentPass1, currentPass2, currentPass3, currentPass4, currentPass5,
-        currentPass6, currentPass7, currentPass8,
-        currentUser1, currentUser2, currentUser3, currentUser4, currentUser5,
-        currentUser6, currentUser7, currentUser8,
-        copyBtn1, showBtn1, copyBtn2, showBtn2, copyBtn3, showBtn3, copyBtn4,
-        showBtn4, copyBtn5, showBtn5, copyBtn6, showBtn6, copyBtn7, showBtn7,
-        copyBtn8, showBtn8,
-        copyBtn9, copyBtn10, copyBtn11, copyBtn12, copyBtn13, copyBtn14,
-        copyBtn15, copyBtn16,
-        personalCode
-    ]
-    for widget in widgets_to_hide:
-        widget.place_forget()
-    global user
-    user = "Default user"
-    userLabel.config(text=user)
+        ttk.Label(frame, text=prompt, wraplength=340).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10)
+        )
 
-# Delete user (remember to delete your crypted files also, this won't do that!)
-def delUser():
-    global user
-    if messagebox.askyesno(title="Delete user?", message="Really delete this user?"):
-        hashed_username = hashlib.sha512(user.encode()).hexdigest()
-        if hashed_username in password_container:
-            global temp
-            del password_container[hashed_username]
-            save_userlist()
-            messagebox.showinfo(title="Deletion complete", message=f"User {user} deleted")
-            disableMenuandWidgets()
-            personalCode.delete(0, 'end')
-            clear_data()
-            notes.edit_modified(False)
-            temp = ""
-            user = ""
+        ttk.Label(frame, text="Master password:").grid(row=1, column=0, sticky="w", pady=4)
+        self._pw_entry = ttk.Entry(frame, width=32, show="*")
+        self._pw_entry.grid(row=1, column=1, sticky="ew", padx=(8, 0), pady=4)
 
-# Alter the show/hide status of buttons (this one's ugly, I know)
-def show(number):
-    if number == 1:
-        global showingPasses1
-        if showingPasses1:
-            currentPass1.config(show='')
-            showBtn1.config(text="Hide")
-            showingPasses1 = False
-        else:
-            currentPass1.config(show='*')
-            showBtn1.config(text="Show")
-            showingPasses1 = True
-    elif number == 2:
-        global showingPasses2
-        if showingPasses2:
-            currentPass2.config(show='')
-            showBtn2.config(text="Hide")
-            showingPasses2 = False
-        else:
-            currentPass2.config(show='*')
-            showBtn2.config(text="Show")
-            showingPasses2 = True
-    elif number == 3:
-        global showingPasses3
-        if showingPasses3:
-            currentPass3.config(show='')
-            showBtn3.config(text="Hide")
-            showingPasses3 = False
-        else:
-            currentPass3.config(show='*')
-            showBtn3.config(text="Show")
-            showingPasses3 = True
-    elif number == 4:
-        global showingPasses4
-        if showingPasses4:
-            currentPass4.config(show='')
-            showBtn4.config(text="Hide")
-            showingPasses4 = False
-        else:
-            currentPass4.config(show='*')
-            showBtn4.config(text="Show")
-            showingPasses4 = True
-    if number == 5:
-        global showingPasses5
-        if showingPasses5:
-            currentPass5.config(show='')
-            showBtn5.config(text="Hide")
-            showingPasses5 = False
-        else:
-            currentPass5.config(show='*')
-            showBtn5.config(text="Show")
-            showingPasses5 = True
-    elif number == 6:
-        global showingPasses6
-        if showingPasses6:
-            currentPass6.config(show='')
-            showBtn6.config(text="Hide")
-            showingPasses6 = False
-        else:
-            currentPass6.config(show='*')
-            showBtn6.config(text="Show")
-            showingPasses6 = True
-    elif number == 7:
-        global showingPasses7
-        if showingPasses7:
-            currentPass7.config(show='')
-            showBtn7.config(text="Hide")
-            showingPasses7 = False
-        else:
-            currentPass7.config(show='*')
-            showBtn7.config(text="Show")
-            showingPasses7 = True
-    elif number == 8:
-        global showingPasses8
-        if showingPasses8:
-            currentPass8.config(show='')
-            showBtn8.config(text="Hide")
-            showingPasses8 = False
-        else:
-            currentPass8.config(show='*')
-            showBtn8.config(text="Show")
-            showingPasses8 = True
+        row_idx = 2
+        self._confirm_entry: ttk.Entry | None = None
+        if confirm:
+            ttk.Label(frame, text="Confirm password:").grid(
+                row=row_idx, column=0, sticky="w", pady=4
+            )
+            self._confirm_entry = ttk.Entry(frame, width=32, show="*")
+            self._confirm_entry.grid(
+                row=row_idx, column=1, sticky="ew", padx=(8, 0), pady=4
+            )
+            row_idx += 1
 
-# Check if notes is modified (this one's still incomplete - won't check the status of entry fields)
-def anything_modified():
-    if notes.edit_modified():
+        ttk.Label(frame, text="Extra code (optional):").grid(
+            row=row_idx, column=0, sticky="w", pady=4
+        )
+        self._code_entry = ttk.Entry(frame, width=32, show="*")
+        self._code_entry.grid(
+            row=row_idx, column=1, sticky="ew", padx=(8, 0), pady=4
+        )
+        row_idx += 1
+
+        ttk.Checkbutton(
+            frame,
+            text="Show inputs",
+            variable=self._show_var,
+            command=self._toggle_visibility,
+        ).grid(row=row_idx, column=1, sticky="w", padx=(8, 0), pady=(4, 10))
+        row_idx += 1
+
+        btn_frame = ttk.Frame(frame)
+        btn_frame.grid(row=row_idx, column=0, columnspan=2, sticky="e")
+        ttk.Button(btn_frame, text="Cancel", command=self._on_cancel).pack(
+            side="right", padx=(6, 0)
+        )
+        ttk.Button(btn_frame, text="OK", command=self._on_ok).pack(side="right")
+
+        self.bind("<Return>", lambda _e: self._on_ok())
+        self.bind("<Escape>", lambda _e: self._on_cancel())
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        self._pw_entry.focus_set()
+        self._center_over_parent(parent)
+
+    def _center_over_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        px = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_width()) // 2
+        py = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_height()) // 2
+        self.geometry(f"+{max(0, px)}+{max(0, py)}")
+
+    def _toggle_visibility(self) -> None:
+        char = "" if self._show_var.get() else "*"
+        self._pw_entry.config(show=char)
+        self._code_entry.config(show=char)
+        if self._confirm_entry is not None:
+            self._confirm_entry.config(show=char)
+
+    def _on_ok(self) -> None:
+        password = self._pw_entry.get()
+        extra_code = self._code_entry.get()
+
+        if self._confirm:
+            if len(password) < 8:
+                messagebox.showwarning(
+                    "Password Too Short",
+                    "The master password must be at least 8 characters long.",
+                    parent=self,
+                )
+                return
+            assert self._confirm_entry is not None
+            if password != self._confirm_entry.get():
+                messagebox.showwarning(
+                    "Passwords Do Not Match",
+                    "The entered master passwords do not match.",
+                    parent=self,
+                )
+                return
+        elif not password:
+            messagebox.showwarning(
+                "Missing Password",
+                "Please enter the master password.",
+                parent=self,
+            )
+            return
+
+        self.result = (password, extra_code)
+        self.destroy()
+
+    def _on_cancel(self) -> None:
+        self.result = None
+        self.destroy()
+
+
+class FakeContainerDialog(tk.Toplevel):
+    """Modal dialog for generating X decoy containers into a directory."""
+
+    def __init__(self, parent: tk.Misc, default_block_size: int = DEFAULT_BLOCK_SIZE) -> None:
+        super().__init__(parent)
+        self.title("Generate Fake Password Containers")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        self._dir_var = tk.StringVar(value=str(Path.home()))
+        self._count_var = tk.IntVar(value=25)
+        self._mode_var = tk.StringVar(value="sequential")
+        self._prefix_var = tk.StringVar(value="vault_")
+        self._ext_var = tk.StringVar(value=FILE_EXTENSION)
+        self._size_var = tk.StringVar(value=self._format_size_label(default_block_size))
+        self._jitter_var = tk.BooleanVar(value=True)
+        self._days_var = tk.IntVar(value=180)
+
+        frame = ttk.Frame(self, padding=14)
+        frame.pack(fill="both", expand=True)
+
+        # Target directory
+        ttk.Label(frame, text="Target folder:").grid(row=0, column=0, sticky="w", pady=4)
+        dir_row = ttk.Frame(frame)
+        dir_row.grid(row=0, column=1, sticky="ew", padx=(8, 0), pady=4)
+        ttk.Entry(dir_row, textvariable=self._dir_var, width=32).pack(
+            side="left", fill="x", expand=True
+        )
+        ttk.Button(dir_row, text="Browse...", command=self._browse_dir).pack(
+            side="left", padx=(6, 0)
+        )
+
+        # Count
+        ttk.Label(frame, text="Number of fake containers (1–1000):").grid(
+            row=1, column=0, sticky="w", pady=4
+        )
+        ttk.Spinbox(
+            frame, from_=1, to=1000, textvariable=self._count_var, width=10
+        ).grid(row=1, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        # Naming mode
+        ttk.Label(frame, text="Naming style:").grid(row=2, column=0, sticky="w", pady=4)
+        mode_frame = ttk.Frame(frame)
+        mode_frame.grid(row=2, column=1, sticky="w", padx=(8, 0), pady=4)
+        ttk.Radiobutton(
+            mode_frame,
+            text="Prefix + number",
+            variable=self._mode_var,
+            value="sequential",
+            command=self._update_prefix_state,
+        ).pack(side="left")
+        ttk.Radiobutton(
+            mode_frame,
+            text="Random name",
+            variable=self._mode_var,
+            value="random",
+            command=self._update_prefix_state,
+        ).pack(side="left", padx=(10, 0))
+
+        # Prefix
+        ttk.Label(frame, text="Prefix:").grid(row=3, column=0, sticky="w", pady=4)
+        self._prefix_entry = ttk.Entry(frame, textvariable=self._prefix_var, width=20)
+        self._prefix_entry.grid(row=3, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        # Extension
+        ttk.Label(frame, text="File extension:").grid(row=4, column=0, sticky="w", pady=4)
+        ttk.Entry(frame, textvariable=self._ext_var, width=12).grid(
+            row=4, column=1, sticky="w", padx=(8, 0), pady=4
+        )
+
+        # Target size bucket
+        ttk.Label(frame, text="Container size bucket:").grid(
+            row=5, column=0, sticky="w", pady=4
+        )
+        size_labels = [self._format_size_label(s) for s in BLOCK_SIZE_OPTIONS]
+        if self._size_var.get() not in size_labels:
+            size_labels.append(self._size_var.get())
+        ttk.Combobox(
+            frame,
+            textvariable=self._size_var,
+            values=size_labels,
+            state="readonly",
+            width=26,
+        ).grid(row=5, column=1, sticky="w", padx=(8, 0), pady=4)
+
+        # Timestamp jitter
+        ttk.Checkbutton(
+            frame,
+            text="Randomize modification times (days):",
+            variable=self._jitter_var,
+            command=self._update_days_state,
+        ).grid(row=6, column=0, sticky="w", pady=(8, 4))
+        self._days_spin = ttk.Spinbox(
+            frame, from_=1, to=3650, textvariable=self._days_var, width=10
+        )
+        self._days_spin.grid(row=6, column=1, sticky="w", padx=(8, 0), pady=(8, 4))
+
+        info = (
+            "Existing files are never overwritten. "
+            "All containers are created with an identical encryption structure and the exact same size."
+        )
+        ttk.Label(frame, text=info, wraplength=430, foreground="#444444").grid(
+            row=7, column=0, columnspan=2, sticky="w", pady=(8, 12)
+        )
+
+        btn_frame = ttk.Frame(frame)
+        btn_frame.grid(row=8, column=0, columnspan=2, sticky="e")
+        ttk.Button(btn_frame, text="Close", command=self.destroy).pack(
+            side="right", padx=(6, 0)
+        )
+        ttk.Button(btn_frame, text="Generate Fake Containers", command=self._generate).pack(
+            side="right"
+        )
+
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self._center_over_parent(parent)
+
+    @staticmethod
+    def _format_size_label(block_size: int) -> str:
+        total_bytes = HEADER_STRUCT.size + block_size + 16
+        return f"{block_size // 1024} KiB ({total_bytes} B)"
+
+    @staticmethod
+    def _parse_size_label(label: str) -> int:
+        kib = int(label.split()[0])
+        return kib * 1024
+
+    def _center_over_parent(self, parent: tk.Misc) -> None:
+        self.update_idletasks()
+        px = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_width()) // 2
+        py = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_height()) // 2
+        self.geometry(f"+{max(0, px)}+{max(0, py)}")
+
+    def _browse_dir(self) -> None:
+        chosen = filedialog.askdirectory(
+            title="Select Folder for Fake Containers",
+            initialdir=self._dir_var.get() or str(Path.home()),
+            parent=self,
+        )
+        if chosen:
+            self._dir_var.set(chosen)
+
+    def _update_prefix_state(self) -> None:
+        state = "normal" if self._mode_var.get() == "sequential" else "disabled"
+        self._prefix_entry.config(state=state)
+
+    def _update_days_state(self) -> None:
+        state = "normal" if self._jitter_var.get() else "disabled"
+        self._days_spin.config(state=state)
+
+    def _generate(self) -> None:
+        target_dir = Path(self._dir_var.get().strip())
+        if not target_dir.is_dir():
+            messagebox.showerror(
+                "Invalid Folder",
+                "The selected target folder does not exist.",
+                parent=self,
+            )
+            return
+
+        try:
+            count = int(self._count_var.get())
+        except (ValueError, tk.TclError):
+            messagebox.showerror("Error", "Please enter a valid count (1–1000).", parent=self)
+            return
+
+        if not (1 <= count <= 1000):
+            messagebox.showerror(
+                "Invalid Count", "The count must be between 1 and 1000.", parent=self
+            )
+            return
+
+        ext = self._ext_var.get().strip()
+        if ext and not ext.startswith("."):
+            ext = "." + ext
+
+        prefix = self._prefix_var.get().strip()
+        if self._mode_var.get() == "sequential" and any(
+            ch in prefix for ch in r'\/:*?"<>|'
+        ):
+            messagebox.showerror(
+                "Invalid Prefix",
+                "The prefix contains invalid filename characters.",
+                parent=self,
+            )
+            return
+
+        block_size = self._parse_size_label(self._size_var.get())
+        use_jitter = self._jitter_var.get()
+        try:
+            max_days = max(1, int(self._days_var.get()))
+        except (ValueError, tk.TclError):
+            max_days = 180
+
+        now = time.time()
+        max_offset = max_days * 86400
+        created = 0
+        seq_index = 1
+        pad_width = max(3, len(str(count)))
+
+        self.config(cursor="watch")
+        self.update_idletasks()
+
+        try:
+            while created < count:
+                if self._mode_var.get() == "sequential":
+                    filename = f"{prefix}{seq_index:0{pad_width}d}{ext}"
+                    seq_index += 1
+                else:
+                    filename = f"{secrets.token_hex(6)}{ext}"
+
+                file_path = target_dir / filename
+                if file_path.exists():
+                    continue  # Never overwrite an existing (e.g. real) vault
+
+                blob = build_fake_container(block_size=block_size)
+                with open(file_path, "wb") as f:
+                    f.write(blob)
+
+                if use_jitter:
+                    ts = now - secrets.randbelow(max_offset)
+                    os.utime(file_path, (ts, ts))
+
+                created += 1
+        except OSError as exc:
+            messagebox.showerror(
+                "Write Error",
+                f"Fake container generation was interrupted ({created}/{count} created):\n{exc}",
+                parent=self,
+            )
+            return
+        finally:
+            self.config(cursor="")
+
+        total_bytes = HEADER_STRUCT.size + block_size + 16
+        messagebox.showinfo(
+            "Done",
+            f"Created {created} fake containers in:\n{target_dir}\n\n"
+            f"File size: {total_bytes} bytes each.",
+            parent=self,
+        )
+        self.destroy()
+
+
+# =============================================================================
+# Entry row widget model
+# =============================================================================
+
+@dataclass
+class EntryRow:
+    frame: ttk.Frame
+    site_var: tk.StringVar
+    user_var: tk.StringVar
+    pass_var: tk.StringVar
+    pass_entry: ttk.Entry
+    show_btn: ttk.Button
+    hidden: bool = True
+
+
+# =============================================================================
+# Main application
+# =============================================================================
+
+class PassContainerApp:
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title(APP_TITLE)
+        self.root.geometry("820x480")
+        self.root.minsize(740, 380)
+
+        # In-memory transparent 1x1 icon (no %TEMP% file leak, cross-platform)
+        self._icon_img = tk.PhotoImage(width=1, height=1)
+        self.root.iconphoto(True, self._icon_img)
+
+        # Session state
+        self._unlocked = False
+        self._current_path: Path | None = None
+        self._master_password: str | None = None
+        self._extra_code: str = ""
+        self._block_size: int = DEFAULT_BLOCK_SIZE
+        self._is_modified = False
+        self._loading = False
+        self._rows: list[EntryRow] = []
+
+        # Clipboard auto-clear tracking
+        self._clipboard_timer_id: str | None = None
+        self._last_copied_text: str | None = None
+
+        self._build_menu()
+        self._build_ui()
+        self._bind_shortcuts()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
+
+        self._set_vault_state(unlocked=False)
+
+    # ------------------------------------------------------------------ UI --
+
+    def _build_menu(self) -> None:
+        self._menubar = tk.Menu(self.root)
+        self.root.config(menu=self._menubar)
+
+        self._file_menu = tk.Menu(self._menubar, tearoff=0)
+        self._menubar.add_cascade(label="File", menu=self._file_menu)
+        self._file_menu.add_command(
+            label="New Vault", accelerator="Ctrl+N", command=self.new_vault
+        )
+        self._file_menu.add_command(
+            label="Open Vault...", accelerator="Ctrl+O", command=self.open_vault
+        )
+        self._file_menu.add_separator()
+        self._file_menu.add_command(
+            label="Save", accelerator="Ctrl+S", command=self.save_vault
+        )
+        self._file_menu.add_command(
+            label="Save As...", accelerator="Ctrl+Shift+S", command=self.save_vault_as
+        )
+        self._file_menu.add_command(
+            label="Change Master Password...", command=self.change_master_password
+        )
+        self._file_menu.add_separator()
+        self._file_menu.add_command(
+            label="Lock Vault", accelerator="Ctrl+L", command=self.lock_vault
+        )
+        self._file_menu.add_command(label="Exit", command=self._on_closing)
+
+        self._tools_menu = tk.Menu(self._menubar, tearoff=0)
+        self._menubar.add_cascade(label="Tools", menu=self._tools_menu)
+        self._tools_menu.add_command(
+            label="Generate Fake Password Containers...",
+            command=self.open_fake_generator,
+        )
+
+    def _build_ui(self) -> None:
+        # Locked overlay frame
+        self._locked_frame = ttk.Frame(self.root, padding=24)
+        ttk.Label(
+            self._locked_frame,
+            text="PassContainer v2.0",
+            font=("Segoe UI", 16, "bold"),
+        ).pack(pady=(60, 8))
+        ttk.Label(
+            self._locked_frame,
+            text="Open an existing container file or create a new vault to get started.",
+        ).pack(pady=(0, 18))
+        btn_bar = ttk.Frame(self._locked_frame)
+        btn_bar.pack()
+        ttk.Button(btn_bar, text="Open Vault...", command=self.open_vault).pack(
+            side="left", padx=6
+        )
+        ttk.Button(btn_bar, text="New Vault", command=self.new_vault).pack(
+            side="left", padx=6
+        )
+        ttk.Button(
+            btn_bar,
+            text="Generate Fake Containers...",
+            command=self.open_fake_generator,
+        ).pack(side="left", padx=6)
+
+        # Unlocked notebook
+        self._notebook = ttk.Notebook(self.root)
+        self._tab_passwords = ttk.Frame(self._notebook, padding=8)
+        self._tab_notes = ttk.Frame(self._notebook, padding=8)
+        self._notebook.add(self._tab_passwords, text="Passwords")
+        self._notebook.add(self._tab_notes, text="Notes")
+
+        # Column headers
+        header = ttk.Frame(self._tab_passwords)
+        header.pack(fill="x", pady=(0, 4))
+        ttk.Label(header, text="Site", width=22, font=("Segoe UI", 10, "bold")).pack(
+            side="left", padx=(4, 6)
+        )
+        ttk.Label(
+            header, text="Username", width=24, font=("Segoe UI", 10, "bold")
+        ).pack(side="left", padx=(0, 58))
+        ttk.Label(
+            header, text="Password", width=24, font=("Segoe UI", 10, "bold")
+        ).pack(side="left")
+
+        # Scrollable container for dynamic entry rows
+        list_container = ttk.Frame(self._tab_passwords)
+        list_container.pack(fill="both", expand=True)
+
+        self._canvas = tk.Canvas(list_container, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(
+            list_container, orient="vertical", command=self._canvas.yview
+        )
+        self._rows_frame = ttk.Frame(self._canvas)
+
+        self._rows_frame.bind(
+            "<Configure>",
+            lambda _e: self._canvas.configure(scrollregion=self._canvas.bbox("all")),
+        )
+        self._canvas_window = self._canvas.create_window(
+            (0, 0), window=self._rows_frame, anchor="nw"
+        )
+        self._canvas.configure(yscrollcommand=scrollbar.set)
+
+        self._canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        # Mousewheel scrolling when cursor hovers over password list
+        self._canvas.bind("<Enter>", self._bind_mousewheel)
+        self._canvas.bind("<Leave>", self._unbind_mousewheel)
+
+        # Bottom row controls
+        controls = ttk.Frame(self._tab_passwords)
+        controls.pack(fill="x", pady=(8, 0))
+        ttk.Button(
+            controls, text="+ Add Row", command=lambda: self._add_row(mark_dirty=True)
+        ).pack(side="left")
+
+        # Notes tab (multiline Text + scrollbar)
+        notes_frame = ttk.Frame(self._tab_notes)
+        notes_frame.pack(fill="both", expand=True)
+        self._notes_text = tk.Text(notes_frame, wrap="word", undo=True)
+        notes_scroll = ttk.Scrollbar(
+            notes_frame, orient="vertical", command=self._notes_text.yview
+        )
+        self._notes_text.configure(yscrollcommand=notes_scroll.set)
+        self._notes_text.pack(side="left", fill="both", expand=True)
+        notes_scroll.pack(side="right", fill="y")
+        self._notes_text.bind("<<Modified>>", self._on_notes_modified)
+
+        # Status bar
+        self._status_var = tk.StringVar(value="Locked")
+        status_bar = ttk.Label(
+            self.root,
+            textvariable=self._status_var,
+            relief="sunken",
+            anchor="w",
+            padding=(8, 3),
+        )
+        status_bar.pack(side="bottom", fill="x")
+
+    def _bind_shortcuts(self) -> None:
+        self.root.bind("<Control-n>", lambda _e: self.new_vault())
+        self.root.bind("<Control-o>", lambda _e: self.open_vault())
+        self.root.bind("<Control-s>", lambda _e: self.save_vault())
+        self.root.bind("<Control-S>", lambda _e: self.save_vault_as())
+        self.root.bind("<Control-l>", lambda _e: self.lock_vault())
+
+    def _bind_mousewheel(self, _event: tk.Event) -> None:
+        self._canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        self._canvas.bind_all("<Button-4>", self._on_mousewheel_linux)
+        self._canvas.bind_all("<Button-5>", self._on_mousewheel_linux)
+
+    def _unbind_mousewheel(self, _event: tk.Event) -> None:
+        self._canvas.unbind_all("<MouseWheel>")
+        self._canvas.unbind_all("<Button-4>")
+        self._canvas.unbind_all("<Button-5>")
+
+    def _on_mousewheel(self, event: tk.Event) -> None:
+        self._canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+    def _on_mousewheel_linux(self, event: tk.Event) -> None:
+        direction = -1 if event.num == 4 else 1
+        self._canvas.yview_scroll(direction, "units")
+
+    # ------------------------------------------------------------ Row mgmt --
+
+    def _add_row(
+        self,
+        site: str = "",
+        username: str = "",
+        password: str = "",
+        mark_dirty: bool = False,
+    ) -> EntryRow:
+        row_frame = ttk.Frame(self._rows_frame)
+        row_frame.pack(fill="x", pady=2)
+
+        site_var = tk.StringVar(value=site)
+        user_var = tk.StringVar(value=username)
+        pass_var = tk.StringVar(value=password)
+
+        site_entry = ttk.Entry(row_frame, textvariable=site_var, width=22)
+        site_entry.pack(side="left", padx=(2, 6))
+
+        user_entry = ttk.Entry(row_frame, textvariable=user_var, width=24)
+        user_entry.pack(side="left", padx=(0, 4))
+
+        ttk.Button(
+            row_frame,
+            text="Copy",
+            width=5,
+            command=lambda v=user_var: self._copy_to_clipboard(v.get(), "username"),
+        ).pack(side="left", padx=(0, 8))
+
+        pass_entry = ttk.Entry(row_frame, textvariable=pass_var, width=24, show="*")
+        pass_entry.pack(side="left", padx=(0, 4))
+
+        ttk.Button(
+            row_frame,
+            text="Copy",
+            width=5,
+            command=lambda v=pass_var: self._copy_to_clipboard(v.get(), "password"),
+        ).pack(side="left", padx=(0, 4))
+
+        row = EntryRow(
+            frame=row_frame,
+            site_var=site_var,
+            user_var=user_var,
+            pass_var=pass_var,
+            pass_entry=pass_entry,
+            show_btn=ttk.Button(row_frame, text="Show", width=5),
+        )
+        row.show_btn.configure(command=lambda r=row: self._toggle_row_password(r))
+        row.show_btn.pack(side="left", padx=(0, 4))
+
+        ttk.Button(
+            row_frame,
+            text="×",
+            width=3,
+            command=lambda r=row: self._remove_row(r),
+        ).pack(side="left")
+
+        site_var.trace_add("write", lambda *_a: self._mark_modified())
+        user_var.trace_add("write", lambda *_a: self._mark_modified())
+        pass_var.trace_add("write", lambda *_a: self._mark_modified())
+
+        self._rows.append(row)
+        if mark_dirty:
+            self._mark_modified()
+        return row
+
+    def _remove_row(self, row: EntryRow) -> None:
+        if row in self._rows:
+            self._rows.remove(row)
+            row.frame.destroy()
+            self._mark_modified()
+
+    def _toggle_row_password(self, row: EntryRow) -> None:
+        if row.hidden:
+            row.pass_entry.config(show="")
+            row.show_btn.config(text="Hide")
+            row.hidden = False
+        else:
+            row.pass_entry.config(show="*")
+            row.show_btn.config(text="Show")
+            row.hidden = True
+
+    def _clear_widgets(self) -> None:
+        self._loading = True
+        try:
+            for row in self._rows:
+                row.frame.destroy()
+            self._rows.clear()
+            self._notes_text.delete("1.0", "end")
+            self._notes_text.edit_modified(False)
+            self._is_modified = False
+        finally:
+            self._loading = False
+
+    def _collect_data(self) -> tuple[list[dict[str, str]], str]:
+        entries: list[dict[str, str]] = []
+        for row in self._rows:
+            site = row.site_var.get()
+            user = row.user_var.get()
+            passwd = row.pass_var.get()
+            if site or user or passwd:
+                entries.append({"site": site, "username": user, "password": passwd})
+        notes = self._notes_text.get("1.0", "end-1c")
+        return entries, notes
+
+    # -------------------------------------------------------- State & dirt --
+
+    def _set_vault_state(self, unlocked: bool) -> None:
+        self._unlocked = unlocked
+        menu_state = "normal" if unlocked else "disabled"
+        for label in ("Save", "Save As...", "Change Master Password...", "Lock Vault"):
+            self._file_menu.entryconfig(label, state=menu_state)
+
+        if unlocked:
+            self._locked_frame.pack_forget()
+            self._notebook.pack(fill="both", expand=True)
+            self._notebook.select(0)
+        else:
+            self._notebook.pack_forget()
+            self._locked_frame.pack(fill="both", expand=True)
+
+        self._update_title_and_status()
+
+    def _mark_modified(self) -> None:
+        if not self._loading and self._unlocked and not self._is_modified:
+            self._is_modified = True
+            self._update_title_and_status()
+
+    def _on_notes_modified(self, _event: tk.Event) -> None:
+        if self._notes_text.edit_modified():
+            if not self._loading and self._unlocked:
+                self._mark_modified()
+            self._notes_text.edit_modified(False)
+
+    def _update_title_and_status(self, message: str | None = None) -> None:
+        if not self._unlocked:
+            self.root.title(APP_TITLE)
+            self._status_var.set(message or "Locked")
+            return
+
+        name = self._current_path.name if self._current_path else "New Vault"
+        star = "*" if self._is_modified else ""
+        self.root.title(f"{name}{star} — {APP_TITLE}")
+
+        if message:
+            self._status_var.set(message)
+        else:
+            state_txt = "Unsaved changes" if self._is_modified else "Saved"
+            self._status_var.set(f"{name} | {state_txt} | Block size: {self._block_size // 1024} KiB")
+
+    def _confirm_discard_changes(self) -> bool:
+        if not self._unlocked or not self._is_modified:
+            return True
+        return messagebox.askyesno(
+            "Unsaved Changes",
+            "The vault has unsaved changes. Do you want to discard them?",
+            parent=self.root,
+        )
+
+    # ----------------------------------------------------------- Clipboard --
+
+    def _copy_to_clipboard(self, text: str, label: str) -> None:
+        if not text:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self._last_copied_text = text
+
+        if self._clipboard_timer_id is not None:
+            self.root.after_cancel(self._clipboard_timer_id)
+
+        self._clipboard_timer_id = self.root.after(
+            CLIPBOARD_CLEAR_SECONDS * 1000, self._clear_clipboard_if_unchanged
+        )
+        self._update_title_and_status(
+            f"Copied {label} (clipboard will clear in {CLIPBOARD_CLEAR_SECONDS} s)"
+        )
+
+    def _clear_clipboard_if_unchanged(self) -> None:
+        self._clipboard_timer_id = None
+        if self._last_copied_text is None:
+            return
+        try:
+            current = self.root.clipboard_get()
+        except tk.TclError:
+            current = None
+        if current == self._last_copied_text:
+            self.root.clipboard_clear()
+            self._update_title_and_status("Clipboard cleared automatically")
+        self._last_copied_text = None
+
+    # -------------------------------------------------------- Vault actions --
+
+    def new_vault(self) -> None:
+        if not self._confirm_discard_changes():
+            return
+
+        self._clear_widgets()
+        self._current_path = None
+        self._master_password = None
+        self._extra_code = ""
+        self._block_size = DEFAULT_BLOCK_SIZE
+
+        self._loading = True
+        try:
+            for _ in range(DEFAULT_ROW_COUNT):
+                self._add_row()
+        finally:
+            self._loading = False
+
+        self._is_modified = False
+        self._set_vault_state(unlocked=True)
+        self._update_title_and_status("New vault created (save to set a master password)")
+
+    def open_vault(self) -> None:
+        if not self._confirm_discard_changes():
+            return
+
+        filepath = filedialog.askopenfilename(
+            title="Open PassContainer Vault",
+            filetypes=FILE_TYPES,
+            parent=self.root,
+        )
+        if not filepath:
+            return
+
+        dlg = CredentialsDialog(
+            self.root,
+            title="Open Vault",
+            prompt=f"Enter the master password for:\n{Path(filepath).name}",
+            confirm=False,
+        )
+        self.root.wait_window(dlg)
+        if dlg.result is None:
+            return
+
+        password, extra_code = dlg.result
+
+        self.root.config(cursor="watch")
+        self._update_title_and_status("Decrypting...")
+        self.root.update_idletasks()
+
+        try:
+            blob = Path(filepath).read_bytes()
+            entries, notes, padded_len = unpack_container(blob, password, extra_code)
+        except PermissionError as exc:
+            messagebox.showerror("Access Denied", str(exc), parent=self.root)
+            self._update_title_and_status()
+            return
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            messagebox.showerror("Open Error", str(exc), parent=self.root)
+            self._update_title_and_status()
+            return
+        finally:
+            self.root.config(cursor="")
+
+        # Load into UI only after decryption succeeded
+        self._clear_widgets()
+        self._loading = True
+        try:
+            for item in entries:
+                self._add_row(item["site"], item["username"], item["password"])
+            while len(self._rows) < DEFAULT_ROW_COUNT:
+                self._add_row()
+            self._notes_text.insert("1.0", notes)
+            self._notes_text.edit_modified(False)
+        finally:
+            self._loading = False
+
+        self._current_path = Path(filepath)
+        self._master_password = password
+        self._extra_code = extra_code
+        self._block_size = max(DEFAULT_BLOCK_SIZE, padded_len)
+        self._is_modified = False
+        self._set_vault_state(unlocked=True)
+
+    def save_vault(self) -> None:
+        if not self._unlocked:
+            return
+        if self._current_path is None or self._master_password is None:
+            self.save_vault_as()
+            return
+        self._write_vault_to_disk(
+            self._current_path, self._master_password, self._extra_code
+        )
+
+    def save_vault_as(self) -> None:
+        if not self._unlocked:
+            return
+
+        password = self._master_password
+        extra_code = self._extra_code
+
+        if password is None:
+            dlg = CredentialsDialog(
+                self.root,
+                title="Set Master Password",
+                prompt="Set a master password and an optional extra code for the new vault.",
+                confirm=True,
+            )
+            self.root.wait_window(dlg)
+            if dlg.result is None:
+                return
+            password, extra_code = dlg.result
+
+        filepath = filedialog.asksaveasfilename(
+            title="Save PassContainer Vault",
+            defaultextension=FILE_EXTENSION,
+            filetypes=FILE_TYPES,
+            initialfile=self._current_path.name if self._current_path else "vault.pcv",
+            parent=self.root,
+        )
+        if not filepath:
+            return
+
+        target = Path(filepath)
+        if self._write_vault_to_disk(target, password, extra_code):
+            self._current_path = target
+            self._master_password = password
+            self._extra_code = extra_code
+            self._update_title_and_status("Vault saved")
+
+    def _write_vault_to_disk(
+        self, target: Path, password: str, extra_code: str
+    ) -> bool:
+        entries, notes = self._collect_data()
+
+        self.root.config(cursor="watch")
+        self._update_title_and_status("Encrypting and saving...")
+        self.root.update_idletasks()
+
+        try:
+            blob = pack_container(
+                entries=entries,
+                notes=notes,
+                password=password,
+                extra_code=extra_code,
+                block_size=self._block_size,
+            )
+            atomic_write_bytes(target, blob)
+        except OSError as exc:
+            messagebox.showerror(
+                "Save Error", f"Failed to save file:\n{exc}", parent=self.root
+            )
+            self._update_title_and_status()
+            return False
+        finally:
+            self.root.config(cursor="")
+
+        self._is_modified = False
+        self._notes_text.edit_modified(False)
+        self._update_title_and_status(f"Saved ({len(blob)} bytes)")
         return True
-    else:
-        return False
 
-# Ensure quitting
-def on_closing():
-    if anything_modified():
-        if messagebox.askyesno(title="Quit?", message="You have unsaved project.\nReally quit without saving?"):
-            root.destroy()
-    else:
-        root.destroy()
+    def change_master_password(self) -> None:
+        if not self._unlocked:
+            return
 
-# Create random users to hide your real account
-def randomHash():
-    userAmount = tkinter.simpledialog.askinteger("", "How many random users:")
-    try:
-        if userAmount > 0 and userAmount < 100:
-            for i in range(userAmount):
-                userNameLength = secrets.choice(range(5, 15))
-                userPasswordLength = secrets.choice(range(8, 29))
-                userName = list(secrets.choice(string.ascii_letters + string.digits) for i in range(userNameLength))
-                generated_username = ''.join(userName)
-                password = list(secrets.choice(string.ascii_letters + string.digits + string.punctuation) for i in range(userPasswordLength))
-                generated_password = ''.join(password)
-                hashed_username = hashlib.sha512(generated_username.encode()).hexdigest()
-                salt = secrets.token_bytes(16)
-                hashed_password = hashlib.sha512(generated_password.encode() + salt).hexdigest()
-                password_container[hashed_username] = {
-                    "hash": hashed_password,
-                    "salt": salt.hex()
-                }
-                # Uncomment the next line if you want to print generated usernames and passwords to console
-                #print(f"User {i+1} name: {generated_username} pass: {generated_password}")
-            save_userlist()
-        else:
-            messagebox.showinfo(title="Invalid input", message="Choose number between 1-100.")
-    except Exception as e:
-        print("Error:", e)
+        dlg = CredentialsDialog(
+            self.root,
+            title="Change Master Password",
+            prompt="Enter a new master password and an optional extra code.\n"
+            "The change takes effect in the file the next time you save.",
+            confirm=True,
+        )
+        self.root.wait_window(dlg)
+        if dlg.result is None:
+            return
 
-# Root window setup
-root = tk.Tk()
-root.title("PassContainer")
-root.geometry("680x350")
-root.resizable(False, False)
-root.config(bg='#ADD8E6')
-root.iconbitmap(default=ICON_PATH)
-root.protocol("WM_DELETE_WINDOW", on_closing)
+        self._master_password, self._extra_code = dlg.result
+        self._is_modified = True
+        self._update_title_and_status(
+            "Master password changed in memory — remember to save the vault (Ctrl+S)"
+        )
 
-# Menubar setup
-menubar = tk.Menu(root)
-root.config(menu = menubar)
-filemenu = tk.Menu(menubar,tearoff=0)
-menubar.add_cascade(label="File",menu=filemenu)
-filemenu.add_command(label="Open", state="disabled", command=load_file)
-filemenu.add_command(label="Save", state="disabled", command=save_file)
-filemenu.add_separator()
-filemenu.add_command(label="Exit", command=on_closing)
-accountmenu = tk.Menu(menubar,tearoff=0)
-menubar.add_cascade(label="Account",menu=accountmenu)
-accountmenu.add_command(label="Log in", command=login)
-accountmenu.add_command(label="Log out", state="disabled", command=logout)
-accountmenu.add_command(label="Change username", state="disabled", command=changeName)
-accountmenu.add_command(label="Change password", state="disabled", command=changePass)
-accountmenu.add_command(label="Add user", command=addUser)
-accountmenu.add_command(label="Delete user", state="disabled", command=delUser)
-accountmenu.add_command(label="Generate random hash", command=randomHash)
-accountmenu.add_command(label="Generate fake password container", command=fake_savefile)
+    def lock_vault(self) -> None:
+        if not self._unlocked:
+            return
+        if not self._confirm_discard_changes():
+            return
 
-# Tab setup
-notebook = ttk.Notebook(root)
-tab1 = tk.Frame(notebook, bg='#ADD8E6')
-tab2 = tk.Frame(notebook, bg='#ADD8E6')
-notebook.add(tab1,text="Passwords", state="disabled")
-notebook.add(tab2,text="Notes", state="disabled")
-notebook.pack(expand=True,fill="both")
+        self._clear_clipboard_if_unchanged()
+        self._clear_widgets()
+        self._current_path = None
+        self._master_password = None
+        self._extra_code = ""
+        self._block_size = DEFAULT_BLOCK_SIZE
+        self._set_vault_state(unlocked=False)
 
-# Widget setup
-userLabel = tk.Label(tab1, text=user, font=("Consolas", 10), bg='#ADD8E6')
-siteLabel = tk.Label(tab1, text="Site", font=("Consolas", 15), bg='#ADD8E6')
-usernameLabel = tk.Label(tab1, text="Username", font=("Consolas", 15), bg='#ADD8E6')
-passLabel = tk.Label(tab1, text="Password", font=("Consolas", 15), bg='#ADD8E6')
-personalCodeLabel = tk.Label(tab1, text="Code", font=("Consolas", 10), bg='#ADD8E6')
-currentSite1 = tk.Entry(tab1, width=20)
-currentSite2 = tk.Entry(tab1, width=20)
-currentSite3 = tk.Entry(tab1, width=20)
-currentSite4 = tk.Entry(tab1, width=20)
-currentSite5 = tk.Entry(tab1, width=20)
-currentSite6 = tk.Entry(tab1, width=20)
-currentSite7 = tk.Entry(tab1, width=20)
-currentSite8 = tk.Entry(tab1, width=20)
-currentUser1 = tk.Entry(tab1, width=25)
-currentUser2 = tk.Entry(tab1, width=25)
-currentUser3 = tk.Entry(tab1, width=25)
-currentUser4 = tk.Entry(tab1, width=25)
-currentUser5 = tk.Entry(tab1, width=25)
-currentUser6 = tk.Entry(tab1, width=25)
-currentUser7 = tk.Entry(tab1, width=25)
-currentUser8 = tk.Entry(tab1, width=25)
-currentPass1 = tk.Entry(tab1, width=25, show='*')
-currentPass2 = tk.Entry(tab1, width=25, show='*')
-currentPass3 = tk.Entry(tab1, width=25, show='*')
-currentPass4 = tk.Entry(tab1, width=25, show='*')
-currentPass5 = tk.Entry(tab1, width=25, show='*')
-currentPass6 = tk.Entry(tab1, width=25, show='*')
-currentPass7 = tk.Entry(tab1, width=25, show='*')
-currentPass8 = tk.Entry(tab1, width=25, show='*')
-personalCode = tk.Entry(tab1, width=5, show='*')
-copyBtn1 = tk.Button(tab1, text="Copy", command = lambda: copy_user(1), width=5)
-showBtn1 = tk.Button(tab1, text="Show", command = lambda: show(1), width=5)
-copyBtn2 = tk.Button(tab1, text="Copy", command = lambda: copy_user(2), width=5)
-showBtn2 = tk.Button(tab1, text="Show", command = lambda: show(2), width=5)
-copyBtn3 = tk.Button(tab1, text="Copy", command = lambda: copy_user(3), width=5)
-showBtn3 = tk.Button(tab1, text="Show", command = lambda: show(3), width=5)
-copyBtn4 = tk.Button(tab1, text="Copy", command = lambda: copy_user(4), width=5)
-showBtn4 = tk.Button(tab1, text="Show", command = lambda: show(4), width=5)
-copyBtn5 = tk.Button(tab1, text="Copy", command = lambda: copy_user(5), width=5)
-showBtn5 = tk.Button(tab1, text="Show", command = lambda: show(5), width=5)
-copyBtn6 = tk.Button(tab1, text="Copy", command = lambda: copy_user(6), width=5)
-showBtn6 = tk.Button(tab1, text="Show", command = lambda: show(6), width=5)
-copyBtn7 = tk.Button(tab1, text="Copy", command = lambda: copy_user(7), width=5)
-showBtn7 = tk.Button(tab1, text="Show", command = lambda: show(7), width=5)
-copyBtn8 = tk.Button(tab1, text="Copy", command = lambda: copy_user(8), width=5)
-showBtn8 = tk.Button(tab1, text="Show", command = lambda: show(8), width=5)
-copyBtn9 = tk.Button(tab1, text="Copy", command = lambda: copy_password(1), width=5)
-copyBtn10 = tk.Button(tab1, text="Copy", command = lambda: copy_password(2), width=5)
-copyBtn11 = tk.Button(tab1, text="Copy", command = lambda: copy_password(3), width=5)
-copyBtn12 = tk.Button(tab1, text="Copy", command = lambda: copy_password(4), width=5)
-copyBtn13 = tk.Button(tab1, text="Copy", command = lambda: copy_password(5), width=5)
-copyBtn14 = tk.Button(tab1, text="Copy", command = lambda: copy_password(6), width=5)
-copyBtn15 = tk.Button(tab1, text="Copy", command = lambda: copy_password(7), width=5)
-copyBtn16 = tk.Button(tab1, text="Copy", command = lambda: copy_password(8), width=5)
-notes = tk.Text(tab2)
+    def open_fake_generator(self) -> None:
+        dlg = FakeContainerDialog(self.root, default_block_size=self._block_size)
+        self.root.wait_window(dlg)
 
-# Widget placement
-userLabel.place(x=30, y=6)
-notes.pack(padx=5, pady=5)
-siteLabel.place(x=30, y=30)
-usernameLabel.place(x=170, y=30)
-passLabel.place(x=385, y=30)
-currentSite1.place(x=30, y=70)
-currentSite2.place(x=30, y=100)
-currentSite3.place(x=30, y=130)
-currentSite4.place(x=30, y=160)
-currentSite5.place(x=30, y=190)
-currentSite6.place(x=30, y=220)
-currentSite7.place(x=30, y=250)
-currentSite8.place(x=30, y=280)
-personalCodeLabel.place(x=600, y=10)
+    def _on_closing(self) -> None:
+        if not self._confirm_discard_changes():
+            return
+        if self._clipboard_timer_id is not None:
+            self.root.after_cancel(self._clipboard_timer_id)
+        self._clear_clipboard_if_unchanged()
+        self.root.destroy()
 
-if __name__ == '__main__':
-    load_userlist()
+
+def main() -> None:
+    root = tk.Tk()
+    PassContainerApp(root)
     root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
